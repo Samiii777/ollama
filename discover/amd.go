@@ -247,6 +247,13 @@ func applyROCmLinuxSysfsDevice(device *ml.DeviceInfo, sysfsDevice rocmLinuxSysfs
 	}
 	if sysfsDevice.known {
 		device.Integrated = sysfsDevice.integrated
+		if sysfsDevice.integrated {
+			// Report unified memory instead of the small VRAM carveout.
+			if device.RunnerEnvOverrides == nil {
+				device.RunnerEnvOverrides = map[string]string{}
+			}
+			device.RunnerEnvOverrides["GGML_CUDA_ENABLE_UNIFIED_MEMORY"] = "1"
+		}
 	}
 }
 

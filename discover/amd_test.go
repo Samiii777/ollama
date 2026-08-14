@@ -183,6 +183,58 @@ func TestApplyLinuxROCmRefinement(t *testing.T) {
 	}
 }
 
+func TestApplyLinuxROCmRefinementSetsUMAEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake Linux PCI sysfs paths use ':' which is not valid in Windows filenames")
+	}
+
+	sysfsRoot := t.TempDir()
+	writeFakeROCmNode(t, sysfsRoot, fakeROCmNode{
+		node:        1,
+		renderMinor: 128,
+		gfxVersion:  "115100",
+		vramTotal:   2 << 30,
+		gttTotal:    64 << 30,
+	})
+	writeFakeROCmNode(t, sysfsRoot, fakeROCmNode{
+		node:        2,
+		renderMinor: 129,
+		gfxVersion:  "110000",
+		vramTotal:   48 << 30,
+		gttTotal:    64 << 30,
+		vramVendor:  true,
+		boardInfo:   true,
+	})
+
+	devices := []ml.DeviceInfo{
+		{DeviceID: ml.DeviceID{ID: "0", Library: "ROCm"}, Name: "ROCm0", GFXTarget: "gfx1151"},
+		{DeviceID: ml.DeviceID{ID: "1", Library: "ROCm"}, Name: "ROCm1", GFXTarget: "gfx1100"},
+	}
+	if !applyLinuxROCmRefinement(devices, sysfsRoot) {
+		t.Fatal("refinement not applied")
+	}
+
+	if !devices[0].Integrated {
+		t.Fatal("integrated device not marked integrated")
+	}
+	if got := devices[0].RunnerEnvOverrides["GGML_CUDA_ENABLE_UNIFIED_MEMORY"]; got != "1" {
+		t.Fatalf("integrated device GGML_CUDA_ENABLE_UNIFIED_MEMORY = %q, want %q", got, "1")
+	}
+	if _, ok := devices[1].RunnerEnvOverrides["GGML_CUDA_ENABLE_UNIFIED_MEMORY"]; ok {
+		t.Fatal("discrete device should not set GGML_CUDA_ENABLE_UNIFIED_MEMORY")
+	}
+
+	// The override is only useful if the device runs the second validation pass
+	// (where GetDevicesEnv forwards it to the runner and the refined memory is
+	// adopted); ROCm devices always do.
+	if !devices[0].NeedsInitValidation() {
+		t.Fatal("integrated ROCm device must run init validation for the override to apply")
+	}
+	if got := ml.GetDevicesEnv(devices[0:1])["GGML_CUDA_ENABLE_UNIFIED_MEMORY"]; got != "1" {
+		t.Fatalf("GetDevicesEnv override = %q, want %q", got, "1")
+	}
+}
+
 func TestSameRefreshDeviceMatchesROCmByPCI(t *testing.T) {
 	updated := ml.DeviceInfo{
 		DeviceID: ml.DeviceID{ID: "0", Library: "ROCm"},

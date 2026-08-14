@@ -398,3 +398,67 @@ func TestBootstrapDevicesWithStatusWatchdogReturnsOnDeadline(t *testing.T) {
 		t.Fatal("discovery function did not finish after release")
 	}
 }
+
+func TestAdoptRefinedMemory(t *testing.T) {
+	// A degraded HIP runtime reports only a small VRAM carveout in the first
+	// pass; the validation pass runs with GGML_CUDA_ENABLE_UNIFIED_MEMORY set
+	// and reports the full unified memory, which must be adopted.
+	const carveout = 2 << 30
+	const unified = 113 << 30
+
+	device := ml.DeviceInfo{
+		DeviceID:           ml.DeviceID{ID: "0", Library: "ROCm"},
+		Integrated:         true,
+		TotalMemory:        carveout,
+		FreeMemory:         carveout,
+		RunnerEnvOverrides: map[string]string{"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1"},
+	}
+	validated := []ml.DeviceInfo{{
+		DeviceID:    ml.DeviceID{ID: "0", Library: "ROCm"},
+		TotalMemory: unified,
+		FreeMemory:  unified - (1 << 30),
+	}}
+
+	adoptRefinedMemory(&device, validated)
+
+	if device.TotalMemory != unified {
+		t.Fatalf("TotalMemory = %d, want %d", device.TotalMemory, uint64(unified))
+	}
+	if device.FreeMemory != unified-(1<<30) {
+		t.Fatalf("FreeMemory = %d, want %d", device.FreeMemory, uint64(unified-(1<<30)))
+	}
+}
+
+func TestAdoptRefinedMemoryNoMatchLeavesUnchanged(t *testing.T) {
+	device := ml.DeviceInfo{
+		DeviceID:           ml.DeviceID{ID: "0", Library: "ROCm"},
+		TotalMemory:        2 << 30,
+		FreeMemory:         2 << 30,
+		RunnerEnvOverrides: map[string]string{"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1"},
+	}
+	adoptRefinedMemory(&device, []ml.DeviceInfo{{
+		DeviceID:    ml.DeviceID{ID: "1", Library: "ROCm"},
+		TotalMemory: 113 << 30,
+	}})
+	if device.TotalMemory != 2<<30 {
+		t.Fatalf("TotalMemory = %d, want unchanged %d", device.TotalMemory, uint64(2<<30))
+	}
+}
+
+func TestAdoptRefinedMemorySkipsDevicesWithoutOverride(t *testing.T) {
+	// Discrete GPUs (no UMA override) must keep their first-pass memory even if
+	// the validation pass reports a different value.
+	device := ml.DeviceInfo{
+		DeviceID:    ml.DeviceID{ID: "0", Library: "ROCm"},
+		TotalMemory: 48 << 30,
+		FreeMemory:  48 << 30,
+	}
+	adoptRefinedMemory(&device, []ml.DeviceInfo{{
+		DeviceID:    ml.DeviceID{ID: "0", Library: "ROCm"},
+		TotalMemory: 2 << 30,
+		FreeMemory:  2 << 30,
+	}})
+	if device.TotalMemory != 48<<30 {
+		t.Fatalf("TotalMemory = %d, want unchanged %d", device.TotalMemory, uint64(48<<30))
+	}
+}

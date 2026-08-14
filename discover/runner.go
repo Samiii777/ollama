@@ -156,7 +156,8 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 				defer wg.Done()
 				extraEnvs := ml.GetDevicesEnv(devices[i : i+1])
 				devices[i].AddInitValidation(extraEnvs)
-				if len(bootstrapDevicesWithMetalRetry(ctx2ndPass, ctx, 30*time.Second, devices[i].LibraryPath, extraEnvs)) == 0 {
+				validated := bootstrapDevicesWithMetalRetry(ctx2ndPass, ctx, 30*time.Second, devices[i].LibraryPath, extraEnvs)
+				if len(validated) == 0 {
 					slog.Debug("filtering device which didn't fully initialize",
 						"id", devices[i].ID,
 						"libdir", devices[i].LibraryPath[len(devices[i].LibraryPath)-1],
@@ -165,6 +166,7 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 					)
 					needsDelete[i] = true
 				} else {
+					adoptRefinedMemory(&devices[i], validated)
 					supportedMu.Lock()
 					if _, ok := supported[devices[i].Library]; !ok {
 						supported[devices[i].Library] = make(map[string]map[string]int)
@@ -689,6 +691,24 @@ func lastDiscoveryStatusError(status *llm.StatusWriter) string {
 		return ""
 	}
 	return status.LastError()
+}
+
+// adoptRefinedMemory copies the memory reported by the validation pass back
+// onto the device. It only applies when the device carries a runner env
+// override that changes reported memory (GGML_CUDA_ENABLE_UNIFIED_MEMORY on
+// integrated AMD GPUs); the first pass runs without that override, so its
+// memory is stale for these devices. Other devices keep their first-pass value.
+func adoptRefinedMemory(device *ml.DeviceInfo, validated []ml.DeviceInfo) {
+	if device.RunnerEnvOverrides["GGML_CUDA_ENABLE_UNIFIED_MEMORY"] != "1" {
+		return
+	}
+	for _, v := range validated {
+		if v.DeviceID == device.DeviceID {
+			device.TotalMemory = v.TotalMemory
+			device.FreeMemory = v.FreeMemory
+			return
+		}
+	}
 }
 
 func recordPersistentRunnerEnv(devices []ml.DeviceInfo, extraEnvs map[string]string) {
